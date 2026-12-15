@@ -1151,12 +1151,13 @@ private slots:
         QVERIFY(injectCicp(base, bt2020, 9, 13, 0, 1));
         QVERIFY(injectCicp(base, badMatrix, 12, 13, 1, 1));
         QVERIFY(injectCicp(base, badCrc, 12, 13, 0, 1));
-        // Corrupt the last byte of the cICP chunk CRC (offset 33 + 12 - 1 = 44).
+        // Corrupt the last byte of the cICP chunk CRC (offset 33 + 4 len + 4 type + 4 payload + 4 crc - 1 = 48).
         {
             QFile f(badCrc);
             QVERIFY(f.open(QIODevice::ReadWrite));
             QByteArray bytes = f.readAll();
-            bytes[44] = char(bytes[44] ^ 0xFF);
+            QCOMPARE(bytes.mid(37, 8), QByteArray("cICP\x0c\x0d\x00\x01", 8));
+            bytes[48] = char(bytes[48] ^ 0xFF);
             f.seek(0);
             QCOMPARE(f.write(bytes), bytes.size());
         }
