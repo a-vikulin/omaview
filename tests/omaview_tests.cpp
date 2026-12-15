@@ -24,6 +24,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "colorsurface.h"
 #include "cli.h"
 #include "exif.h"
 #include "fixtures.h"
@@ -1098,6 +1099,95 @@ private slots:
             }
         }
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void pngCicpAndColorSpaceConversion() {
+        // Inject a PNG 3rd Edition cICP chunk right after IHDR (offset 33).
+        auto injectCicp = [](const QString &src, const QString &dst, uchar primaries, uchar tf, uchar matrix,
+                             uchar fullRange) {
+            QFile in(src);
+            if (!in.open(QIODevice::ReadOnly))
+                return false;
+            const QByteArray raw = in.readAll();
+            if (raw.size() < 33)
+                return false;
+            QByteArray body("cICP", 4);
+            body.append(char(primaries));
+            body.append(char(tf));
+            body.append(char(matrix));
+            body.append(char(fullRange));
+            // Standard IEEE CRC-32 over chunk type + data.
+            quint32 crc = 0xFFFFFFFFu;
+            for (unsigned char byte : body) {
+                crc ^= byte;
+                for (int bit = 0; bit < 8; ++bit)
+                    crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+            }
+            crc ^= 0xFFFFFFFFu;
+            QByteArray chunk;
+            chunk.append(char(0)).append(char(0)).append(char(0)).append(char(4));
+            chunk.append(body);
+            chunk.append(char((crc >> 24) & 0xFF))
+                .append(char((crc >> 16) & 0xFF))
+                .append(char((crc >> 8) & 0xFF))
+                .append(char(crc & 0xFF));
+            QFile out(dst);
+            return out.open(QIODevice::WriteOnly) && out.write(raw.left(33)) == 33
+                   && out.write(chunk) == chunk.size() && out.write(raw.mid(33)) == raw.size() - 33;
+        };
+
+        QTemporaryDir dir;
+        const QString base = dir.filePath("base.png");
+        QImage img(4, 4, QImage::Format_RGB32);
+        img.fill(qRgb(220, 40, 40));
+        img.setColorSpace(QColorSpace::SRgb);
+        QVERIFY(img.save(base, "PNG"));
+
+        const QString p3 = dir.filePath("p3.png");
+        const QString bt2020 = dir.filePath("bt2020.png");
+        const QString badMatrix = dir.filePath("bad.png");
+        QVERIFY(injectCicp(base, p3, 12, 13, 0, 1));
+        QVERIFY(injectCicp(base, bt2020, 9, 13, 0, 1));
+        QVERIFY(injectCicp(base, badMatrix, 12, 13, 1, 1));
+
+        // cICP overrides embedded sRGB per PNG 3rd Edition precedence.
+        const QColorSpace p3Cs = picture::pngCicpColorSpace(p3);
+        QCOMPARE(p3Cs, QColorSpace(QColorSpace::DisplayP3));
+        QVERIFY(picture::isWideGamut(p3Cs));
+        QVERIFY(picture::isWideGamut(picture::pngCicpColorSpace(bt2020)));
+        QVERIFY(!picture::pngCicpColorSpace(badMatrix).isValid());
+        QVERIFY(!picture::isWideGamut(QColorSpace::SRgb));
+        QVERIFY(!picture::isWideGamut(QColorSpace()));
+
+        const QImage loadedP3 = picture::load(p3);
+        QCOMPARE(loadedP3.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+
+        // Display P3 -> Display P3 stays bit-identical; Display P3 -> sRGB clips wider red upward.
+        const QImage keptP3 = picture::toDisplayColorSpace(loadedP3, p3, QColorSpace::DisplayP3);
+        QCOMPARE(keptP3.pixel(0, 0), qRgb(220, 40, 40));
+        const QImage toSrgb = picture::toDisplayColorSpace(loadedP3, p3, QColorSpace::SRgb);
+        QCOMPARE(toSrgb.colorSpace(), QColorSpace(QColorSpace::SRgb));
+        QVERIFY(qRed(toSrgb.pixel(0, 0)) > 220);
+
+        // sRGB -> Display P3 narrows sRGB primaries into the wider P3 container.
+        QImage srgbRed(4, 4, QImage::Format_RGB32);
+        srgbRed.fill(qRgb(255, 0, 0));
+        const QImage srgbToP3 = picture::toDisplayColorSpace(srgbRed, {}, QColorSpace::DisplayP3);
+        QVERIFY(qRed(srgbToP3.pixel(0, 0)) < 250 && qGreen(srgbToP3.pixel(0, 0)) > 30);
+
+        // Indexed and grayscale inputs convert cleanly without error.
+        QImage gray(4, 4, QImage::Format_Grayscale8);
+        gray.fill(128);
+        const QImage grayP3 = picture::toDisplayColorSpace(gray, {}, QColorSpace::DisplayP3);
+        QCOMPARE(grayP3.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
+        QVERIFY(qAbs(qRed(grayP3.pixel(0, 0)) - 128) <= 2);
+
+        // ColorSurface catalog tracks encoded picture URLs cleanly off Wayland.
+        ColorSurface cs;
+        cs.recordPicture(QStringLiteral("r0/%2Ftmp%2Fmy%20pic%231.png"), true);
+        QVERIFY(cs.isWideGamut(QUrl(QStringLiteral("image://picture/r0/%2Ftmp%2Fmy%20pic%231.png"))));
+        QVERIFY(!cs.isWideGamut(QUrl(QStringLiteral("image://picture/r1/%2Ftmp%2Fmy%20pic%231.png"))));
+        QVERIFY(!cs.isWideGamut(QUrl::fromLocalFile(p3)));
     }
 
 };
