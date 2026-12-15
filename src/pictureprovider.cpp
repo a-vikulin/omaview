@@ -1,6 +1,5 @@
 #include "pictureprovider.h"
 
-#include <QColorSpace>
 #include <QImageReader>
 #include <QRunnable>
 #include <QThread>
@@ -13,11 +12,12 @@ namespace {
 
 class PictureResponse : public QQuickImageResponse, public QRunnable {
 public:
-    PictureResponse(QString id, QString path, std::shared_ptr<ColorSurface::Catalog> catalog, bool allowDisplayP3)
+    PictureResponse(QString id, QString path, std::shared_ptr<ColorSurface::Catalog> catalog,
+                    QColorSpace displayP3Space)
         : m_id(std::move(id)),
           m_path(std::move(path)),
           m_catalog(std::move(catalog)),
-          m_allowDisplayP3(allowDisplayP3) {
+          m_displayP3Space(std::move(displayP3Space)) {
         setAutoDelete(false);
     }
 
@@ -45,8 +45,8 @@ public:
             return;
         }
         const QColorSpace source = picture::colorSpaceFor(image, m_path);
-        const bool wide = m_allowDisplayP3 && picture::isWideGamut(source);
-        const QColorSpace target = wide ? QColorSpace::DisplayP3 : QColorSpace::SRgb;
+        const bool wide = m_displayP3Space.isValid() && picture::isWideGamut(source);
+        const QColorSpace target = wide ? m_displayP3Space : QColorSpace(QColorSpace::SRgb);
         m_image = picture::toDisplayColorSpace(std::move(image), m_path, target);
         if (m_catalog)
             m_catalog->record(m_id, wide);
@@ -57,7 +57,7 @@ private:
     QString m_id;
     QString m_path;
     std::shared_ptr<ColorSurface::Catalog> m_catalog;
-    bool m_allowDisplayP3 = false;
+    QColorSpace m_displayP3Space;
     std::atomic_bool m_cancelled{false};
     QImage m_image;
     QString m_error;
@@ -67,7 +67,7 @@ private:
 
 PictureProvider::PictureProvider(ColorSurface *colorSurface)
     : m_catalog(colorSurface ? colorSurface->catalog() : nullptr),
-      m_allowDisplayP3(colorSurface && colorSurface->supportsDisplayP3()) {
+      m_displayP3Space(colorSurface ? colorSurface->displayP3ColorSpace() : QColorSpace()) {
     m_pool.setMaxThreadCount(std::max(2, std::min(4, QThread::idealThreadCount())));
 }
 
@@ -80,7 +80,7 @@ QQuickImageResponse *PictureProvider::requestImageResponse(const QString &id, co
     // <revision>/<percent-encoded path>
     const QString encoded = id.section('/', 1);
     const QString path = QUrl::fromPercentEncoding(encoded.toUtf8());
-    auto *response = new PictureResponse(id, path, m_catalog, m_allowDisplayP3);
+    auto *response = new PictureResponse(id, path, m_catalog, m_displayP3Space);
     m_pool.start(response);
     return response;
 }

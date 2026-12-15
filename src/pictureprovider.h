@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QColorSpace>
 #include <QQuickAsyncImageProvider>
 #include <QThreadPool>
 #include <memory>
@@ -8,8 +9,8 @@
 
 // image://picture/<revision>/<percent-encoded path>: decodes a local raster
 // picture off the GUI thread, honors PNG 3rd Edition cICP and embedded ICC
-// profiles, and converts to Display P3 (when the compositor supports it and
-// the picture is wide-gamut) or sRGB.
+// profiles, and converts to the compositor's Display P3 color space (when
+// supported and the picture is wide-gamut) or sRGB.
 class PictureProvider : public QQuickAsyncImageProvider {
 public:
     explicit PictureProvider(ColorSurface *colorSurface = nullptr);
@@ -18,6 +19,6 @@ public:
 
 private:
     std::shared_ptr<ColorSurface::Catalog> m_catalog;
-    bool m_allowDisplayP3 = false;
+    QColorSpace m_displayP3Space;
     QThreadPool m_pool;
 };

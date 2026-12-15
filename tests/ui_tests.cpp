@@ -97,6 +97,8 @@ class UiTests : public QObject {
         w->backend = std::make_unique<Backend>(options);
         w->idle = std::make_unique<IdleInhibitor>();
         w->colorSurface = std::make_unique<ColorSurface>();
+        connect(w->colorSurface.get(), &ColorSurface::wideGamutChanged, w->theme.get(),
+                [theme = w->theme.get(), cs = w->colorSurface.get()] { theme->setColorSpace(cs->activeColorSpace()); });
         w->engine = std::make_unique<QQmlApplicationEngine>();
         auto *warnings = &w->warnings;
         connect(w->engine.get(), &QQmlEngine::warnings, this, [warnings](const QList<QQmlError> &errors) {

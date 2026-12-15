@@ -1146,16 +1146,29 @@ private slots:
         const QString p3 = dir.filePath("p3.png");
         const QString bt2020 = dir.filePath("bt2020.png");
         const QString badMatrix = dir.filePath("bad.png");
+        const QString badCrc = dir.filePath("badcrc.png");
         QVERIFY(injectCicp(base, p3, 12, 13, 0, 1));
         QVERIFY(injectCicp(base, bt2020, 9, 13, 0, 1));
         QVERIFY(injectCicp(base, badMatrix, 12, 13, 1, 1));
+        QVERIFY(injectCicp(base, badCrc, 12, 13, 0, 1));
+        // Corrupt the last byte of the cICP chunk CRC (offset 33 + 12 - 1 = 44).
+        {
+            QFile f(badCrc);
+            QVERIFY(f.open(QIODevice::ReadWrite));
+            QByteArray bytes = f.readAll();
+            bytes[44] = char(bytes[44] ^ 0xFF);
+            f.seek(0);
+            QCOMPARE(f.write(bytes), bytes.size());
+        }
 
-        // cICP overrides embedded sRGB per PNG 3rd Edition precedence.
+        // cICP overrides embedded sRGB per PNG 3rd Edition precedence; damaged CRC is rejected.
         const QColorSpace p3Cs = picture::pngCicpColorSpace(p3);
         QCOMPARE(p3Cs, QColorSpace(QColorSpace::DisplayP3));
         QVERIFY(picture::isWideGamut(p3Cs));
         QVERIFY(picture::isWideGamut(picture::pngCicpColorSpace(bt2020)));
         QVERIFY(!picture::pngCicpColorSpace(badMatrix).isValid());
+        QVERIFY(!picture::pngCicpColorSpace(badCrc).isValid());
+        QCOMPARE(picture::load(badCrc).colorSpace(), QColorSpace(QColorSpace::SRgb));
         QVERIFY(!picture::isWideGamut(QColorSpace::SRgb));
         QVERIFY(!picture::isWideGamut(QColorSpace()));
 
@@ -1175,6 +1188,15 @@ private slots:
         const QImage srgbToP3 = picture::toDisplayColorSpace(srgbRed, {}, QColorSpace::DisplayP3);
         QVERIFY(qRed(srgbToP3.pixel(0, 0)) < 250 && qGreen(srgbToP3.pixel(0, 0)) > 30);
 
+        // Theme converts sRGB UI palette colors into the active wide-gamut surface space.
+        Theme theme(dir.filePath("theme-none"));
+        const QColor srgbAccent = theme.accent();
+        theme.setColorSpace(QColorSpace::DisplayP3);
+        const QColor p3Accent = theme.accent();
+        QVERIFY(p3Accent != srgbAccent);
+        theme.setColorSpace(QColorSpace::SRgb);
+        QCOMPARE(theme.accent(), srgbAccent);
+
         // Indexed and grayscale inputs convert cleanly without error.
         QImage gray(4, 4, QImage::Format_Grayscale8);
         gray.fill(128);
@@ -1182,9 +1204,11 @@ private slots:
         QCOMPARE(grayP3.colorSpace(), QColorSpace(QColorSpace::DisplayP3));
         QVERIFY(qAbs(qRed(grayP3.pixel(0, 0)) - 128) <= 2);
 
-        // ColorSurface catalog tracks encoded picture URLs cleanly off Wayland.
+        // ColorSurface catalog retains > 64 entries so cached pictures stay wide-gamut.
         ColorSurface cs;
         cs.recordPicture(QStringLiteral("r0/%2Ftmp%2Fmy%20pic%231.png"), true);
+        for (int i = 0; i < 80; ++i)
+            cs.recordPicture(QStringLiteral("r0/%2Ftmp%2Fother_%1.png").arg(i), false);
         QVERIFY(cs.isWideGamut(QUrl(QStringLiteral("image://picture/r0/%2Ftmp%2Fmy%20pic%231.png"))));
         QVERIFY(!cs.isWideGamut(QUrl(QStringLiteral("image://picture/r1/%2Ftmp%2Fmy%20pic%231.png"))));
         QVERIFY(!cs.isWideGamut(QUrl::fromLocalFile(p3)));

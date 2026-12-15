@@ -66,6 +66,8 @@ int main(int argc, char *argv[]) {
     Mpris mpris(&backend);
     IdleInhibitor idle;
     ColorSurface colorSurface;
+    QObject::connect(&colorSurface, &ColorSurface::wideGamutChanged, &theme,
+                     [&] { theme.setColorSpace(colorSurface.activeColorSpace()); });
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);

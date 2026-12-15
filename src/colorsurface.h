@@ -1,10 +1,10 @@
 #pragma once
 
+#include <QColorSpace>
 #include <QHash>
 #include <QMutex>
 #include <QObject>
 #include <QPointer>
-#include <QQueue>
 #include <QUrl>
 #include <QWindow>
 #include <memory>
@@ -26,11 +26,11 @@ class ColorSurface : public QObject {
 
 public:
     // Thread-safe shared state written by PictureProvider's worker threads and
-    // read by ColorSurface on the GUI thread.
+    // read by ColorSurface on the GUI thread. Entries stay for the session so
+    // pictures served again from Qt's image cache never lose their color space.
     struct Catalog {
         QMutex lock;
         QHash<QString, bool> wideById;
-        QQueue<QString> order;
         ColorSurface *owner = nullptr;
 
         void record(const QString &id, bool wideGamut);
@@ -40,6 +40,12 @@ public:
     ~ColorSurface() override;
 
     bool supportsDisplayP3() const { return m_displayP3 != nullptr; }
+    // Exact color space matching the Wayland Display P3 surface description
+    // (sRGB transfer when supported, or gamma 2.2 when only gamma22 is offered).
+    QColorSpace displayP3ColorSpace() const { return m_displayP3Space; }
+    QColorSpace activeColorSpace() const {
+        return (m_wideGamut && m_displayP3) ? m_displayP3Space : QColorSpace(QColorSpace::SRgb);
+    }
     bool wideGamut() const { return m_wideGamut; }
     void setWideGamut(bool wideGamut);
     int catalogRevision() const { return m_catalogRevision; }
@@ -63,8 +69,9 @@ private:
         bool parametric = false;
         bool displayP3 = false;
         bool perceptual = false;
-        bool gamma22 = false;
+        bool compoundPower24 = false;
         bool srgbTf = false;
+        bool gamma22 = false;
         bool descReady = false;
     };
 
@@ -77,6 +84,7 @@ private:
     QPointer<QWindow> m_window;
 
     Capabilities m_caps;
+    QColorSpace m_displayP3Space;
     wp_color_manager_v1 *m_manager = nullptr;
     wp_image_description_v1 *m_displayP3 = nullptr;
     wp_color_management_surface_v1 *m_colorSurface = nullptr;

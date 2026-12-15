@@ -112,9 +112,24 @@ QColorSpace pngCicpColorSpace(const QString &path) {
         if (std::memcmp(hdr + 4, "cICP", 4) == 0) {
             if (len != 4)
                 return {};
-            uchar cicp[4];
-            if (file.read(reinterpret_cast<char *>(cicp), 4) != 4)
+            uchar tail[8];
+            if (file.read(reinterpret_cast<char *>(tail), 8) != 8)
                 return {};
+            // Verify IEEE CRC-32 over chunk type ("cICP") + 4 data bytes so a
+            // damaged cICP chunk never overrides a valid embedded ICC profile.
+            quint32 crc = 0xFFFFFFFFu;
+            const auto updateCrc = [&crc](const uchar *bytes, int count) {
+                for (int i = 0; i < count; ++i) {
+                    crc ^= bytes[i];
+                    for (int bit = 0; bit < 8; ++bit)
+                        crc = (crc & 1u) ? ((crc >> 1) ^ 0xEDB88320u) : (crc >> 1);
+                }
+            };
+            updateCrc(hdr + 4, 4);
+            updateCrc(tail, 4);
+            if ((crc ^ 0xFFFFFFFFu) != qFromBigEndian<quint32>(tail + 4))
+                return {};
+            const uchar *cicp = tail;
             // PNG 3rd Edition only defines full-range RGB (matrix == 0, full_range == 1).
             if (cicp[2] != 0 || cicp[3] != 1)
                 return {};
